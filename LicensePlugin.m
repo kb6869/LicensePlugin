@@ -111,43 +111,82 @@ static void saveActivation(NSString* card, NSTimeInterval duration) {
 
     self.view.backgroundColor = [UIColor colorWithWhite:0 alpha:0.85];
 
-    // 机器码显示
-    self.machineCodeLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, 100, self.view.bounds.size.width - 40, 60)];
-    self.machineCodeLabel.text = [NSString stringWithFormat:@"机器码:\n%@", getMachineCode()];
-    self.machineCodeLabel.textColor = [UIColor whiteColor];
-    self.machineCodeLabel.numberOfLines = 2;
-    self.machineCodeLabel.font = [UIFont systemFontOfSize:12];
+    // 小窗口容器 (半透明圆角卡片)
+    CGFloat cardW = self.view.bounds.size.width - 60;
+    CGFloat cardH = 320;
+    CGFloat cardX = 30;
+    CGFloat cardY = (self.view.bounds.size.height - cardH) / 2;
+    UIView* cardView = [[UIView alloc] initWithFrame:CGRectMake(cardX, cardY, cardW, cardH)];
+    cardView.backgroundColor = [UIColor colorWithWhite:0.15 alpha:0.95];
+    cardView.layer.cornerRadius = 12;
+    cardView.layer.borderWidth = 1;
+    cardView.layer.borderColor = [UIColor colorWithRed:0.2 green:0.6 blue:1.0 alpha:0.8].CGColor;
+    [self.view addSubview:cardView];
+
+    // 机器码标题
+    UILabel* titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 15, cardW - 20, 25)];
+    titleLabel.text = @"机器码:";
+    titleLabel.textColor = [UIColor whiteColor];
+    titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+    titleLabel.textAlignment = NSTextAlignmentCenter;
+    [cardView addSubview:titleLabel];
+
+    // 机器码显示 (小字体, 换行)
+    self.machineCodeLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 42, cardW - 20, 50)];
+    self.machineCodeLabel.text = getMachineCode();
+    self.machineCodeLabel.textColor = [UIColor colorWithRed:0.9 green:0.9 blue:0.4 alpha:1.0];
+    self.machineCodeLabel.numberOfLines = 3;
+    self.machineCodeLabel.font = [UIFont systemFontOfSize:10];
     self.machineCodeLabel.textAlignment = NSTextAlignmentCenter;
-    [self.view addSubview:self.machineCodeLabel];
+    [cardView addSubview:self.machineCodeLabel];
+
+    // 一键复制按钮
+    UIButton* copyBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    copyBtn.frame = CGRectMake(10, 95, cardW - 20, 32);
+    [copyBtn setTitle:@"📋 一键复制机器码" forState:UIControlStateNormal];
+    [copyBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    copyBtn.titleLabel.font = [UIFont systemFontOfSize:13];
+    copyBtn.backgroundColor = [UIColor colorWithRed:0.3 green:0.5 blue:0.8 alpha:1.0];
+    copyBtn.layer.cornerRadius = 6;
+    [copyBtn addTarget:self action:@selector(copyMachineCode) forControlEvents:UIControlEventTouchUpInside];
+    [cardView addSubview:copyBtn];
 
     // 卡密输入框
-    self.cardField = [[UITextField alloc] initWithFrame:CGRectMake(30, 180, self.view.bounds.size.width - 60, 44)];
+    self.cardField = [[UITextField alloc] initWithFrame:CGRectMake(10, 140, cardW - 20, 42)];
     self.cardField.placeholder = @"输入卡密 (XXXX-XXXX-XXXX-XXXX)";
     self.cardField.borderStyle = UITextBorderStyleRoundedRect;
     self.cardField.textColor = [UIColor blackColor];
     self.cardField.backgroundColor = [UIColor whiteColor];
     self.cardField.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
     self.cardField.delegate = self;
-    [self.view addSubview:self.cardField];
+    [cardView addSubview:self.cardField];
 
     // 激活按钮
     UIButton* activateBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    activateBtn.frame = CGRectMake(30, 240, self.view.bounds.size.width - 60, 44);
+    activateBtn.frame = CGRectMake(10, 192, cardW - 20, 44);
     [activateBtn setTitle:@"激 活" forState:UIControlStateNormal];
     [activateBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     activateBtn.titleLabel.font = [UIFont boldSystemFontOfSize:16];
     activateBtn.backgroundColor = [UIColor colorWithRed:0.2 green:0.6 blue:1.0 alpha:1.0];
     activateBtn.layer.cornerRadius = 8;
     [activateBtn addTarget:self action:@selector(activateTapped) forControlEvents:UIControlEventTouchUpInside];
-    [self.view addSubview:activateBtn];
+    [cardView addSubview:activateBtn];
 
     // 状态标签
-    self.statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, 300, self.view.bounds.size.width - 40, 30)];
-    self.statusLabel.text = @"";
+    self.statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 248, cardW - 20, 40)];
+    self.statusLabel.text = @"请输入卡密";
     self.statusLabel.textColor = [UIColor yellowColor];
-    self.statusLabel.font = [UIFont systemFontOfSize:14];
+    self.statusLabel.font = [UIFont systemFontOfSize:13];
     self.statusLabel.textAlignment = NSTextAlignmentCenter;
-    [self.view addSubview:self.statusLabel];
+    [cardView addSubview:self.statusLabel];
+}
+
+- (void)copyMachineCode {
+    NSString* code = getMachineCode();
+    UIPasteboard* pasteboard = [UIPasteboard generalPasteboard];
+    pasteboard.string = code;
+    self.statusLabel.text = @"✓ 机器码已复制到剪贴板";
+    self.statusLabel.textColor = [UIColor greenColor];
 }
 
 - (void)activateTapped {
@@ -189,8 +228,8 @@ static void saveActivation(NSString* card, NSTimeInterval duration) {
 @implementation LicensePlugin
 
 + (void)load {
-    // 延迟5秒执行 (给TG插件留时间先初始化)
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+    // 延迟30秒执行 (让TG悬浮窗先出来，再弹卡密窗)
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         [self checkActivation];
     });
 }
@@ -220,9 +259,9 @@ static void saveActivation(NSString* card, NSTimeInterval duration) {
         return;
     }
 
-    // 弹出激活窗口
+    // 弹出激活窗口 (小窗口样式, 不全屏遮挡)
     LicenseViewController* vc = [[LicenseViewController alloc] init];
-    vc.modalPresentationStyle = UIModalPresentationFullScreen;
+    vc.modalPresentationStyle = UIModalPresentationFormSheet;
 
     UIViewController* rootVC = keyWindow.rootViewController;
     while (rootVC.presentedViewController) {
