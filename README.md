@@ -80,7 +80,7 @@ LicensePlugin:  负责卡密验证 (独立运行，不冲突)
 - LicensePlugin 用全屏弹窗（modalPresentationFullScreen）
 - LicensePlugin 延迟5秒启动（给 TG 留时间先初始化）
 
-## 注意事项
+## 注意事项1
 
 - SECRET_KEY 必须与 keygen_local.py 里的一致
 - 卡密绑定机器码，换手机需要重新生成
