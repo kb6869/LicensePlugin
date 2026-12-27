@@ -2,32 +2,19 @@
 #import <Foundation/Foundation.h>
 #import <CommonCrypto/CommonHMAC.h>
 #import <CommonCrypto/CommonDigest.h>
+#import <dispatch/dispatch.h>
 #import <string.h>
 
 #define SECRET_KEY @"XHEYE_WATERMARK_2026_SECRET_KEY"
 #define CARD_PREFIX @"XC"
-#define CARD_DURATION_SECONDS (30 * 24 * 3600)
+
 #define ACTIVATED_KEY @"LicensePlugin_Activated"
-#define ACTIVATION_TIME_KEY @"LicensePlugin_ActivationTime"
+#define EXPIRATION_TIME_KEY @"LicensePlugin_ExpirationTime"
+#define PERMANENT_KEY @"LicensePlugin_Permanent"
 #define MACHINE_CODE_KEY @"LicensePlugin_MachineCode"
 
 static UIWindow *gAuthWindow = nil;
 static dispatch_source_t gGuardTimer = nil;
-
-static BOOL isActivatedValid(void) {
-    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    BOOL act = [ud boolForKey:ACTIVATED_KEY];
-    if (!act) return NO;
-    double ts = [ud doubleForKey:ACTIVATION_TIME_KEY];
-    if (ts <= 0) return NO;
-    double now = [[NSDate date] timeIntervalSince1970];
-    if (now - ts > CARD_DURATION_SECONDS) {
-        [ud setBool:NO forKey:ACTIVATED_KEY];
-        [ud synchronize];
-        return NO;
-    }
-    return YES;
-}
 
 static NSString *hmacSha256(NSString *key, NSString *data) {
     const char *cKey = [key UTF8String];
@@ -38,37 +25,83 @@ static NSString *hmacSha256(NSString *key, NSString *data) {
     for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
         [hex appendFormat:@"%02x", digest[i]];
     }
-    return hex;
+    return [hex copy];
+}
+
+static long long decodeBase36(NSString *s) {
+    long long val = 0;
+    NSString *upper = [s uppercaseString];
+    for (NSUInteger i = 0; i < upper.length; i++) {
+        unichar c = [upper characterAtIndex:i];
+        int d = 0;
+        if (c >= '0' && c <= '9') d = c - '0';
+        else if (c >= 'A' && c <= 'Z') d = c - 'A' + 10;
+        else return -1;
+        val = val * 36 + d;
+    }
+    return val;
+}
+
+static BOOL isActivatedValid(void) {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    if (![ud boolForKey:ACTIVATED_KEY]) return NO;
+
+    if ([ud boolForKey:PERMANENT_KEY]) return YES;
+
+    double exp = [ud doubleForKey:EXPIRATION_TIME_KEY];
+    if (exp <= 0) return NO;
+
+    double now = [[NSDate date] timeIntervalSince1970];
+    if (now > exp) {
+        [ud setBool:NO forKey:ACTIVATED_KEY];
+        [ud setBool:NO forKey:PERMANENT_KEY];
+        [ud synchronize];
+        return NO;
+    }
+    return YES;
 }
 
 static NSString *getMachineCode(void) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     NSString *mc = [ud stringForKey:MACHINE_CODE_KEY];
-    if (!mc) mc = [ud stringForKey:@"LicensePluginMachineCode"];
-    if (!mc) mc = [ud stringForKey:@"LicensePlugin_MachineCode"];
-    if (!mc || mc.length == 0) {
-        NSString *u1 = [[NSUUID UUID].UUIDString uppercaseString];
-        NSString *u2 = [[NSUUID UUID].UUIDString stringByReplacingOccurrencesOfString:@"-" withString:@""];
-        mc = [NSString stringWithFormat:@"%@-%@", u1, [u2 substringToIndex:8]];
-        [ud setObject:mc forKey:MACHINE_CODE_KEY];
-        [ud setObject:mc forKey:@"LicensePluginMachineCode"];
-        [ud setObject:mc forKey:@"LicensePlugin_MachineCode"];
-        [ud synchronize];
+    if (mc.length > 0) return mc;
+
+    // 用设备 IDFV + 包名哈希生成稳定机器码，重装一般不会乱变
+    NSString *idfv = [[[UIDevice currentDevice] identifierForVendor] UUIDString];
+    if (idfv.length == 0) {
+        idfv = [[NSUUID UUID].UUIDString uppercaseString];
+    } else {
+        idfv = [idfv uppercaseString];
     }
+
+    NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier] ?: @"app";
+    NSString *hash = [[hmacSha256(@"MACHINE_SALT", [NSString stringWithFormat:@"%@|%@", idfv, bundleId]) uppercaseString] substringToIndex:8];
+    mc = [NSString stringWithFormat:@"%@-%@", idfv, hash];
+
+    [ud setObject:mc forKey:MACHINE_CODE_KEY];
+    [ud synchronize];
     return mc;
 }
 
-static BOOL checkCard(NSString *machineCode, NSString *input) {
+// 返回 >=0 表示卡密有效，数值为小时数（0=永久）；-1 表示无效
+static long long verifyCardAndGetHours(NSString *machineCode, NSString *input) {
     NSString *clean = [[input uppercaseString] stringByReplacingOccurrencesOfString:@"-" withString:@""];
     clean = [clean stringByReplacingOccurrencesOfString:@" " withString:@""];
-    if (clean.length != 16) return NO;
-    if (![clean hasPrefix:CARD_PREFIX]) return NO;
+
+    if (clean.length != 16) return -1;
+    if (![clean hasPrefix:CARD_PREFIX]) return -1;
 
     NSString *hmacInput = [clean substringToIndex:12];
     NSString *checkPart = [clean substringFromIndex:12];
     NSString *hmacKey = [NSString stringWithFormat:@"%@|%@", SECRET_KEY, machineCode];
     NSString *calc = [[hmacSha256(hmacKey, hmacInput) uppercaseString] substringToIndex:4];
-    return [calc isEqualToString:checkPart];
+
+    if (![calc isEqualToString:checkPart]) return -1;
+
+    NSString *durCode = [clean substringWithRange:NSMakeRange(2, 4)];
+    long long hours = decodeBase36(durCode);
+    if (hours < 0) return -1;
+    return hours;
 }
 
 @interface ForceAuthVC : UIViewController <UITextFieldDelegate>
@@ -198,11 +231,25 @@ static BOOL checkCard(NSString *machineCode, NSString *input) {
 
 - (void)doActivate {
     NSString *input = self.inputField.text ?: @"";
-    if (checkCard(self.machineCode, input)) {
+    long long hours = verifyCardAndGetHours(self.machineCode, input);
+
+    if (hours >= 0) {
         NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
         [ud setBool:YES forKey:ACTIVATED_KEY];
-        [ud setDouble:[[NSDate date] timeIntervalSince1970] forKey:ACTIVATION_TIME_KEY];
+
+        if (hours == 0) {
+            // 永久卡
+            [ud setBool:YES forKey:PERMANENT_KEY];
+            [ud setDouble:-1 forKey:EXPIRATION_TIME_KEY];
+        } else {
+            // 指定小时数
+            [ud setBool:NO forKey:PERMANENT_KEY];
+            double now = [[NSDate date] timeIntervalSince1970];
+            double exp = now + (double)hours * 3600.0;
+            [ud setDouble:exp forKey:EXPIRATION_TIME_KEY];
+        }
         [ud synchronize];
+
         [self.view endEditing:YES];
         [self hideAuthWindow];
     } else {
@@ -232,6 +279,7 @@ static void showAuthWindow(void) {
 
     dispatch_async(dispatch_get_main_queue(), ^{
         if (isActivatedValid()) return;
+
         if (gAuthWindow && !gAuthWindow.hidden) {
             gAuthWindow.windowLevel = UIWindowLevelAlert + 1000;
             return;
