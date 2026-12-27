@@ -1,39 +1,25 @@
 name: Build iOS dylib
-
 on:
   push:
-    branches: [ main ]
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: macos-latest
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
+      - uses: actions/checkout@v4
       - name: Build dylib
         run: |
-          clang -arch arm64 \
-            -isysroot $(xcrun --sdk iphoneos --show-sdk-path) \
-            -framework UIKit \
-            -framework Foundation \
-            -framework CoreGraphics \
-            -dynamiclib \
-            -fobjc-arc \
-            -O2 \
-            -install_name @executable_path/Frameworks/LicensePlugin.dylib \
-            -current_version 1.0 \
-            -compatibility_version 1.0 \
-            -o LicensePlugin.dylib \
-            LicensePlugin.m
-
-          echo "=== done ==="
-          lipo -info LicensePlugin.dylib
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun --sdk iphoneos clang -arch arm64 \
+            -miphoneos-version-min=14.0 \
+            -isysroot "$SDK" \
+            -dynamiclib -fobjc-arc \
+            -undefined dynamic_lookup \
+            -framework UIKit -framework Foundation -framework Security \
+            LicensePlugin.m -o LicensePlugin.dylib
+          codesign --force --sign - LicensePlugin.dylib
+      - uses: actions/upload-artifact@v4
         with:
           name: LicensePlugin-dylib
           path: LicensePlugin.dylib
