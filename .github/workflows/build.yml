@@ -5,13 +5,30 @@ on:
 
 jobs:
   build:
-    runs-on: macos-13
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install clang and lld
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm
+
+      - name: Fetch iOS SDK and Theos
+        run: |
+          git clone --depth 1 https://github.com/theos/sdks.git /tmp/sdks || true
+          SDK_DIR=$(find /tmp/sdks -maxdepth 2 -type d -name "iPhoneOS*.sdk" | sort -V | tail -n 1)
+          if [ -z "$SDK_DIR" ]; then
+            echo "SDK not found"
+            exit 1
+          fi
+          echo "SDK_DIR=$SDK_DIR" >> $GITHUB_ENV
+          git clone --depth 1 --recursive https://github.com/theos/theos.git /tmp/theos || true
+          echo "THEOS=/tmp/theos" >> $GITHUB_ENV
+
       - name: Build dylib
         run: |
           set -e
-          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           mkdir -p localinc
           cat > localinc/substrate.h << 'EOF'
           #import <objc/runtime.h>
@@ -26,25 +43,29 @@ jobs:
           }
           #endif
           EOF
+
           SRC="LicensePlugin.m"
           EXTRA="-Ilocalinc"
           if grep -q "%hook" LicensePlugin.m; then
-            git clone --depth=1 --recursive https://github.com/theos/theos.git $HOME/theos || true
-            if [ -f $HOME/theos/bin/logos.pl ]; then
-              perl $HOME/theos/bin/logos.pl LicensePlugin.m > LicensePlugin_pp.mm
-              SRC="LicensePlugin_pp.mm"
-              EXTRA="-I$HOME/theos/vendor/include -I$HOME/theos/include -Ilocalinc"
-            fi
+            perl $THEOS/bin/logos.pl LicensePlugin.m > LicensePlugin_pp.mm
+            SRC="LicensePlugin_pp.mm"
+            EXTRA="-I$THEOS/vendor/include -I$THEOS/include -Ilocalinc"
           fi
-          xcrun --sdk iphoneos clang -arch arm64 \
-            -miphoneos-version-min=14.0 \
-            -isysroot "$SDK" \
-            $EXTRA \
+
+          clang -target arm64-apple-ios14.0 \
+            -isysroot "$SDK_DIR" \
+            -fuse-ld=lld \
+            -Wl,-platform_version,ios,14.0,14.5 \
+            -Wl,-adhoc_codesign \
             -dynamiclib -fobjc-arc \
             -undefined dynamic_lookup \
+            $EXTRA \
             -framework UIKit -framework Foundation -framework Security \
             "$SRC" -o LicensePlugin.dylib
-          codesign --force --sign - LicensePlugin.dylib
+
+          ls -lh LicensePlugin.dylib
+          file LicensePlugin.dylib
+
       - uses: actions/upload-artifact@v4
         with:
           name: LicensePlugin-dylib
