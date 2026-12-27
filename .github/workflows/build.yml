@@ -5,19 +5,45 @@ on:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-13
     steps:
       - uses: actions/checkout@v4
       - name: Build dylib
         run: |
+          set -e
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          mkdir -p localinc
+          cat > localinc/substrate.h << 'EOF'
+          #import <objc/runtime.h>
+          #import <objc/message.h>
+          #ifndef MSHookMessageEx
+          typedef void (*MSHookMessageEx_t)(Class, SEL, IMP, IMP *);
+          static inline void MSHookMessageEx(Class cls, SEL sel, IMP imp, IMP *result) {
+              Method m = class_getInstanceMethod(cls, sel);
+              if (!m) return;
+              IMP old = method_setImplementation(m, imp);
+              if (result) *result = old;
+          }
+          #endif
+          EOF
+          SRC="LicensePlugin.m"
+          EXTRA="-Ilocalinc"
+          if grep -q "%hook" LicensePlugin.m; then
+            git clone --depth=1 --recursive https://github.com/theos/theos.git $HOME/theos || true
+            if [ -f $HOME/theos/bin/logos.pl ]; then
+              perl $HOME/theos/bin/logos.pl LicensePlugin.m > LicensePlugin_pp.mm
+              SRC="LicensePlugin_pp.mm"
+              EXTRA="-I$HOME/theos/vendor/include -I$HOME/theos/include -Ilocalinc"
+            fi
+          fi
           xcrun --sdk iphoneos clang -arch arm64 \
             -miphoneos-version-min=14.0 \
             -isysroot "$SDK" \
+            $EXTRA \
             -dynamiclib -fobjc-arc \
             -undefined dynamic_lookup \
             -framework UIKit -framework Foundation -framework Security \
-            LicensePlugin.m -o LicensePlugin.dylib
+            "$SRC" -o LicensePlugin.dylib
           codesign --force --sign - LicensePlugin.dylib
       - uses: actions/upload-artifact@v4
         with:
